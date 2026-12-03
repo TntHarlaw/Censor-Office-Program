@@ -19,7 +19,7 @@ if errorlevel 1 (
 )
 
 if not exist "build" mkdir "build"
-py -3 -m PyInstaller --noconfirm --clean --onefile --windowed --name "Censor's Checker Program" --paths "Checker Programs" --hidden-import Gens --distpath . --workpath "build\pyinstaller" --specpath "build" "App Files\main_menu.py"
+py -3 -m PyInstaller --noconfirm --clean --onefile --windowed --name "Censor's Checker Program" --paths "Checker Programs" --hidden-import Gens --hidden-import Colleges --hidden-import Roster_Comparison --hidden-import Directorate_Groups --distpath . --workpath "build\pyinstaller" --specpath "build" "App Files\main_menu.py"
 if errorlevel 1 (
 	echo The standalone app could not be built.
 	pause
