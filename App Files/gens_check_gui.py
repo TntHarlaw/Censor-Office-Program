@@ -1,11 +1,11 @@
 import sys
-sys.dont_write_bytecode = True
 
 import importlib
 import json
 import queue
 import sqlite3
 import threading
+import time
 import tkinter as tk
 from datetime import datetime, timezone
 from pathlib import Path
@@ -23,29 +23,34 @@ else:
 	PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "Checker Programs"))
 
-from history_store import GENS_CATEGORIES, save_check
+from history_store import COLLEGE_CATEGORIES, GENS_CATEGORIES, save_check
 from results_view import ResultsView
 
 Gens_Checker = importlib.import_module("Gens")
-check_group = Gens_Checker.check_group
-parse_group_id = Gens_Checker.parse_group_id
 
-# This file contains the GUI for the Gens check feature of the Roblox Group Checker application. It allows users to input a Gens name and a Roblox group ID or URL, run the check, and view the results in a structured format. The results are displayed in a tree view, showing the checked group roles, usernames, and reference group roles. The GUI also handles progress updates and error messages during the checking process.
-class GensCheckWindow:
-	def __init__(self, app, window):
+class GroupCheckWindow:
+	def __init__(
+		self, app, window, checker_type, check_function, group_id_parser
+	):
 		self.app = app
 		self.window = window
+		self.checker_type = checker_type
+		self.check_function = check_function
+		self.group_id_parser = group_id_parser
+		self.check_label = "College" if checker_type == "college" else "Gens"
+		self.page_key = checker_type
 		self.events = queue.Queue()
 		self.database_root = PROJECT_ROOT / "Databases"
 		self.current_check = None
 		self.progress = None
 		self.check_in_progress = False
 		self.latest_progress = 0
+		self.total_progress = 0
+		self.progress_started_at = None
 		self.pending_result = None
 		self.pending_error = None
 		self._show_form()
 		self.window.after(100, self._process_events)
-# This class manages the Gens check window, handling user input, running the check in a separate thread, and updating the GUI with progress and results. It also manages the state of the application, including whether a check is in progress and any pending results or errors that need to be displayed when the window is shown.
 	def show(self):
 		if self.pending_result is not None:
 			result, check_info, save_error = self.pending_result
@@ -65,9 +70,8 @@ class GensCheckWindow:
 			self._show_form(restore_check=True, error=error)
 		else:
 			self._show_form()
-# This class manages the Gens check window, handling user input, running the check in a separate thread, and updating the GUI with progress and results. It also manages the state of the application, including whether a check is in progress and any pending results or errors that need to be displayed when the window is shown.
 	def _new_layout(self):
-		self.window.title("Roblox Group Checker - Gens Check")
+		self.window.title(f"Roblox Group Checker - {self.check_label} Check")
 		self.window.geometry("1050x700")
 		self.window.minsize(760, 480)
 		if self.progress is not None and self.progress.winfo_exists():
@@ -89,19 +93,21 @@ class GensCheckWindow:
 			side="right"
 		)
 		return content
-# This method sets up the main layout of the Gens check window, including the title, size, and footer buttons for navigation. It also ensures that any existing progress indicators are stopped and removed before creating a new layout. The content area is where the form or results will be displayed based on the current state of the application.
 	def _show_form(self, restore_check=False, error=None):
 		screen = self._new_layout()
 		screen.columnconfigure(1, weight=1)
 		ttk.Label(
 			screen,
-			text="New Gens check",
+			text=f"New {self.check_label} check",
 			font=("Segoe UI", 18, "bold"),
 		).grid(row=0, column=0, columnspan=2, sticky="w")
 		ttk.Label(
 			screen,
 			text=(
-				"Enter the Gens name and group link, then choose its "
+				"Enter the college name and group link, then choose its "
+				"college group."
+				if self.checker_type == "college"
+				else "Enter the Gens name and group link, then choose its "
 				"history subfolder."
 			),
 		).grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 20))
@@ -116,7 +122,7 @@ class GensCheckWindow:
 		self.gens_name_input = tk.StringVar(value=gens_name)
 		self.group_input = tk.StringVar(value=group_url)
 		self.gens_category_input = tk.StringVar(value=gens_category)
-		ttk.Label(screen, text="Gens name:").grid(
+		ttk.Label(screen, text=f"{self.check_label} name:").grid(
 			row=2, column=0, sticky="w", padx=(0, 8), pady=4
 		)
 		self.gens_name_entry = ttk.Entry(
@@ -129,25 +135,38 @@ class GensCheckWindow:
 		self.group_entry = ttk.Entry(screen, textvariable=self.group_input)
 		self.group_entry.grid(row=3, column=1, sticky="ew", pady=4)
 		self.group_entry.bind("<Return>", lambda _event: self.start_check())
-		ttk.Label(screen, text="Gens subfolder:").grid(
+		categories = (
+			COLLEGE_CATEGORIES
+			if self.checker_type == "college"
+			else GENS_CATEGORIES
+		)
+		category_label = (
+			"College group" if self.checker_type == "college"
+			else "Gens subfolder"
+		)
+		ttk.Label(screen, text=f"{category_label}:").grid(
 			row=4, column=0, sticky="w", padx=(0, 8), pady=4
 		)
 		self.gens_category_entry = ttk.Combobox(
 			screen,
 			textvariable=self.gens_category_input,
-			values=GENS_CATEGORIES,
+			values=categories,
 			state="readonly",
 		)
-		self.gens_category_entry.grid(row=4, column=1, sticky="ew", pady=4)
+		self.gens_category_entry.grid(
+			row=4, column=1, sticky="ew", pady=4
+		)
 
 		status_text = "Enter both fields to begin."
 		if error:
 			status_text = error
 		elif self.check_in_progress:
 			status_text = (
-				f"Checking {self.latest_progress} members..."
-				if self.latest_progress
-				else "Loading group members..."
+				self._group_check_status(
+					self.latest_progress, self.total_progress
+				)
+				if self.total_progress
+				else "Loading group members; estimating remaining time..."
 			)
 		self.status = tk.StringVar(value=status_text)
 		self.status_label = ttk.Label(screen, textvariable=self.status)
@@ -185,14 +204,15 @@ class GensCheckWindow:
 		gens_name = self.gens_name_input.get().strip()
 		if not gens_name:
 			messagebox.showerror(
-				"Missing Gens name",
-				"Enter a name for this Gens before starting the check.",
+				f"Missing {self.check_label} name",
+				f"Enter a name for this {self.check_label} before "
+				"starting the check.",
 				parent=self.window,
 			)
 			return
 
 		group_url = self.group_input.get().strip()
-		group_id = parse_group_id(group_url)
+		group_id = self.group_id_parser(group_url)
 		if group_id is None:
 			messagebox.showerror(
 				"Invalid group",
@@ -202,12 +222,19 @@ class GensCheckWindow:
 			return
 
 		gens_category = self.gens_category_input.get()
-		if gens_category not in GENS_CATEGORIES:
-			messagebox.showerror(
-				"Missing Gens subfolder",
-				"Choose a Gens subfolder before starting the check.",
-				parent=self.window,
-			)
+		categories = (
+			COLLEGE_CATEGORIES
+			if self.checker_type == "college"
+			else GENS_CATEGORIES
+		)
+		if gens_category not in categories:
+			if self.checker_type == "college":
+				title = "Missing College group"
+				message = "Choose a College group before starting the check."
+			else:
+				title = "Missing Gens subfolder"
+				message = "Choose a Gens subfolder before starting the check."
+			messagebox.showerror(title, message, parent=self.window)
 			return
 
 		self.current_check = {
@@ -215,15 +242,20 @@ class GensCheckWindow:
 			"group_url": group_url,
 			"group_id": group_id,
 			"gens_category": gens_category,
+			"checker_type": self.checker_type,
 		}
 		self.check_in_progress = True
 		self.latest_progress = 0
+		self.total_progress = 0
+		self.progress_started_at = None
 		self.check_button.configure(state="disabled")
 		self.gens_name_entry.configure(state="disabled")
 		self.group_entry.configure(state="disabled")
 		self.gens_category_entry.configure(state="disabled")
 		self.status_label.configure(foreground="")
-		self.status.set("Loading group members...")
+		self.status.set(
+			"Loading group members; estimating remaining time..."
+		)
 		self.progress.start(12)
 		threading.Thread(
 			target=self._run_check,
@@ -233,9 +265,11 @@ class GensCheckWindow:
 
 	def _run_check(self, group_id):
 		try:
-			result = check_group(
+			result = self.check_function(
 				group_id,
-				lambda checked, _skipped: self.events.put(("progress", checked)),
+				lambda checked, total, skipped: self.events.put(
+					("progress", (checked, total, skipped))
+				),
 			)
 		except (HTTPError, URLError, TimeoutError, json.JSONDecodeError) as error:
 			self.events.put(("error", f"Roblox API request failed: {error}"))
@@ -250,12 +284,18 @@ class GensCheckWindow:
 				break
 
 			if event == "progress":
-				self.latest_progress = data
-				if self.app.current_page == "gens":
-					self.status.set(f"Checking {data} members...")
+				checked, total, _skipped = data
+				if self.progress_started_at is None:
+					self.progress_started_at = time.monotonic()
+				self.latest_progress = checked
+				self.total_progress = total
+				if self.app.current_page == self.page_key:
+					self.status.set(
+						self._group_check_status(checked, total)
+					)
 			elif event == "error":
 				self.check_in_progress = False
-				if self.app.current_page == "gens":
+				if self.app.current_page == self.page_key:
 					self._show_form(restore_check=True, error=data)
 					messagebox.showerror(
 						"Check failed", data, parent=self.window
@@ -274,6 +314,7 @@ class GensCheckWindow:
 						check_info["group_url"],
 						result,
 						check_info["gens_category"],
+						check_info["checker_type"],
 					)
 				except (OSError, sqlite3.Error) as error:
 					check_info["checked_at"] = datetime.now(
@@ -286,7 +327,7 @@ class GensCheckWindow:
 				else:
 					check_info.update(saved)
 				self.check_in_progress = False
-				if self.app.current_page == "gens":
+				if self.app.current_page == self.page_key:
 					self._show_results(result, check_info)
 					if save_error:
 						messagebox.showerror(
@@ -299,6 +340,30 @@ class GensCheckWindow:
 
 		self.window.after(100, self._process_events)
 
+	def _group_check_status(self, checked, total):
+		status = f"Checking {checked} of {total} members"
+		if checked >= total:
+			return f"{status} - finishing..."
+		if checked < 3:
+			return f"{status} - estimating remaining time..."
+		elapsed = time.monotonic() - self.progress_started_at
+		remaining = elapsed / checked * (total - checked)
+		seconds = max(1, int(remaining + 0.5))
+		if seconds < 60:
+			estimate = "less than a minute"
+		elif seconds < 3600:
+			estimate = f"about {int((seconds + 30) / 60)} min"
+		else:
+			hours, remainder = divmod(seconds, 3600)
+			minutes = int((remainder + 30) / 60)
+			if minutes == 60:
+				hours += 1
+				minutes = 0
+			estimate = f"about {hours} hr"
+			if minutes:
+				estimate += f" {minutes} min"
+		return f"{status} - {estimate} remaining."
+
 	def _show_results(self, result, check_info):
 		screen = self._new_layout()
 		screen.columnconfigure(0, weight=1)
@@ -306,7 +371,10 @@ class GensCheckWindow:
 
 		ttk.Label(
 			screen,
-			text=f"Gens check: {check_info['gens_name'] or 'Unnamed Gens'}",
+			text=(
+				f"{self.check_label} check: "
+				f"{check_info['gens_name'] or 'Unnamed ' + self.check_label}"
+			),
 			font=("Segoe UI", 18, "bold"),
 		).grid(row=0, column=0, sticky="w")
 		group_text = check_info["group_url"] or str(check_info["group_id"])
@@ -331,7 +399,9 @@ class GensCheckWindow:
 		actions = ttk.Frame(screen)
 		actions.grid(row=5, column=0, sticky="e", pady=(12, 0))
 		ttk.Button(
-			actions, text="New Gens check", command=self._show_form
+			actions,
+			text=f"New {self.check_label} check",
+			command=self._show_form,
 		).pack(side="left", padx=(0, 8))
 		ttk.Button(
 			actions,
@@ -342,4 +412,15 @@ class GensCheckWindow:
 	def _format_timestamp(self, timestamp):
 		return datetime.fromisoformat(timestamp).astimezone().strftime(
 			"%Y-%m-%d %H:%M:%S"
+		)
+
+
+class GensCheckWindow(GroupCheckWindow):
+	def __init__(self, app, window):
+		super().__init__(
+			app,
+			window,
+			"gens",
+			Gens_Checker.check_group,
+			Gens_Checker.parse_group_id,
 		)

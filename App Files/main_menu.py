@@ -1,5 +1,4 @@
 import sys
-sys.dont_write_bytecode = True
 
 from pathlib import Path
 
@@ -12,10 +11,61 @@ if getattr(sys, "frozen", False):
 	)
 else:
 	PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _configure_project_bytecode_cache(project_root):
+	from importlib import _bootstrap_external
+
+	sys.pycache_prefix = None
+	if getattr(_bootstrap_external, "_project_cache_root", None) == str(
+		project_root
+	):
+		return
+
+	original_cache_from_source = getattr(
+		_bootstrap_external,
+		"_project_original_cache_from_source",
+		_bootstrap_external.cache_from_source,
+	)
+
+	def cache_from_source(path, debug_override=None, *, optimization=None):
+		try:
+			source_path = Path(path).resolve()
+			relative_path = source_path.relative_to(project_root)
+		except (OSError, TypeError, ValueError):
+			return original_cache_from_source(
+				path, debug_override, optimization=optimization
+			)
+		if (
+			not relative_path.parts
+			or relative_path.parts[0]
+			not in {"App Files", "Checker Programs"}
+		):
+			return original_cache_from_source(
+				path, debug_override, optimization=optimization
+			)
+		cache_source = project_root / "Background" / relative_path
+		return original_cache_from_source(
+			str(cache_source), debug_override, optimization=optimization
+		)
+
+	_bootstrap_external._project_original_cache_from_source = (
+		original_cache_from_source
+	)
+	_bootstrap_external._project_cache_root = str(project_root)
+	_bootstrap_external.cache_from_source = cache_from_source
+
+
+if not getattr(sys, "frozen", False):
+	_configure_project_bytecode_cache(PROJECT_ROOT)
+
 import tkinter as tk
 from tkinter import ttk
 
 from gens_check_gui import GensCheckWindow
+from college_check_gui import CollegeCheckWindow
+from roster_comparison_gui import RosterComparisonWindow
+from directorate_groups_gui import DirectorateGroupsWindow
 from history_gui import HistoryWindow
 
 
@@ -24,6 +74,9 @@ class MainMenuApp:
 		self.root = root
 		self.root.protocol("WM_DELETE_WINDOW", self.exit_all)
 		self.gens_window = None
+		self.college_window = None
+		self.citizenship_window = None
+		self.directorate_groups_window = None
 		self.history_window = None
 		self.current_page = None
 		self.show_main_menu()
@@ -57,18 +110,24 @@ class MainMenuApp:
 		).pack(fill="x", pady=(0, 8))
 		ttk.Button(
 			choices,
-			text="Review saved checks",
-			command=self.open_history_window,
+			text="Start a College check",
+			command=self.open_college_window,
 		).pack(fill="x", pady=(0, 8))
 		ttk.Button(
 			choices,
-			text="Other checker programs (planned)",
-			state="disabled",
-		).pack(fill="x")
-		ttk.Label(
-			container,
-			text="Additional checker programs can be added here later.",
-		).pack(anchor="w", pady=(8, 0))
+			text="Compare citizenship rosters",
+			command=self.open_citizenship_window,
+		).pack(fill="x", pady=(0, 8))
+		ttk.Button(
+			choices,
+			text="View Directorate Civilis groups",
+			command=self.open_directorate_groups_window,
+		).pack(fill="x", pady=(0, 8))
+		ttk.Button(
+			choices,
+			text="Review saved checks",
+			command=self.open_history_window,
+		).pack(fill="x", pady=(0, 8))
 		ttk.Button(container, text="Exit", command=self.exit_all).pack(
 			anchor="e", side="bottom"
 		)
@@ -79,6 +138,31 @@ class MainMenuApp:
 			self.gens_window = GensCheckWindow(self, self.root)
 		else:
 			self.gens_window.show()
+
+	def open_college_window(self):
+		self.current_page = "college"
+		if self.college_window is None:
+			self.college_window = CollegeCheckWindow(self, self.root)
+		else:
+			self.college_window.show()
+
+	def open_citizenship_window(self):
+		self.current_page = "citizenship"
+		if self.citizenship_window is None:
+			self.citizenship_window = RosterComparisonWindow(
+				self, self.root
+			)
+		else:
+			self.citizenship_window.show()
+
+	def open_directorate_groups_window(self):
+		self.current_page = "directorate_groups"
+		if self.directorate_groups_window is None:
+			self.directorate_groups_window = DirectorateGroupsWindow(
+				self, self.root
+			)
+		else:
+			self.directorate_groups_window.show()
 
 	def open_history_window(self):
 		self.current_page = "history"

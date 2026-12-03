@@ -10,9 +10,10 @@ import unicodedata
 LEGACY_DATABASE_NAME = "group_check_history.sqlite3"
 DATABASE_NAME = "history.sqlite3"
 GENS_CATEGORIES = ("Patrician", "Equestrian", "Plebian", "Unofficial")
+COLLEGE_CATEGORIES = ("Private", "State", "Unofficial")
 
 
-def database_path_for(database_root, gens_name):
+def database_path_for(database_root, gens_name, checker_type="gens"):
 	database_root = Path(database_root)
 	normalized_name = unicodedata.normalize("NFKC", gens_name.strip())
 	if not normalized_name:
@@ -35,6 +36,8 @@ def database_path_for(database_root, gens_name):
 		).hexdigest()[:8]
 		safe_name = f"{safe_name[:70]}-{name_hash}"
 	folder_name = safe_name
+	if checker_type == "college":
+		return database_root / "Colleges" / folder_name / DATABASE_NAME
 	return database_root / folder_name / DATABASE_NAME
 
 
@@ -171,7 +174,9 @@ def _list_database_checks(database_path):
 
 def _copy_legacy_check(database_root, source_path, archive_path, check):
 	gens_name = check["gens_name"] or "Unnamed Gens"
-	target_path = database_path_for(database_root, gens_name)
+	target_path = database_path_for(
+		database_root, gens_name, check["checker_type"]
+	)
 	target_path.parent.mkdir(parents=True, exist_ok=True)
 	source_key = str(Path(source_path).resolve())
 	archive_key = str(Path(archive_path).resolve())
@@ -273,14 +278,21 @@ def migrate_shared_history(database_root):
 
 
 def save_check(
-	database_root, group_id, gens_name, group_url, result, gens_category
+	database_root, group_id, gens_name, group_url, result, gens_category,
+	checker_type="gens",
 ):
-	if gens_category not in GENS_CATEGORIES:
-		raise ValueError(f"Unknown Gens category: {gens_category}")
+	if checker_type not in {"gens", "college"}:
+		raise ValueError(f"Unknown checker type: {checker_type}")
+	categories = (
+		COLLEGE_CATEGORIES if checker_type == "college" else GENS_CATEGORIES
+	)
+	if gens_category not in categories:
+		checker_label = "College" if checker_type == "college" else "Gens"
+		raise ValueError(f"Unknown {checker_label} category: {gens_category}")
 
 	database_root = Path(database_root)
 	migrate_shared_history(database_root)
-	database_path = database_path_for(database_root, gens_name)
+	database_path = database_path_for(database_root, gens_name, checker_type)
 	database_path.parent.mkdir(parents=True, exist_ok=True)
 	checked_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -302,7 +314,7 @@ def save_check(
 				result["checked_count"],
 				result["skipped_count"],
 				result["message"],
-				"gens",
+				checker_type,
 				gens_name,
 				group_url,
 				gens_category,
@@ -339,7 +351,20 @@ def list_checks(database_root):
 	checks = []
 	if database_root.exists():
 		for folder in database_root.iterdir():
-			if folder.is_dir():
+			if not folder.is_dir():
+				continue
+			if folder.name == "Colleges":
+				checks.extend(
+					_list_database_checks(folder / DATABASE_NAME)
+				)
+				for college_folder in folder.iterdir():
+					if college_folder.is_dir():
+						checks.extend(
+							_list_database_checks(
+								college_folder / DATABASE_NAME
+							)
+						)
+			else:
 				checks.extend(
 					_list_database_checks(folder / DATABASE_NAME)
 				)
@@ -402,6 +427,8 @@ def delete_check(database_path, check_id):
 		raise LookupError(f"Saved check {check_id} was not found.")
 
 	database_root = database_path.parent.parent
+	if database_path.parent.parent.name == "Colleges":
+		database_root = database_path.parent.parent.parent
 	with closing(sqlite3.connect(database_path)) as connection:
 		connection.execute("PRAGMA foreign_keys = ON")
 		with connection:
