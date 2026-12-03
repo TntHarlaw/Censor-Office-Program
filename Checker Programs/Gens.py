@@ -2,6 +2,7 @@
 import json
 import re
 import sys
+
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -9,6 +10,7 @@ from urllib.request import Request, urlopen
 GROUP_ID = 6124305
 PAGE_SIZE = 100
 RED = "\033[91m" if sys.stdout is not None and sys.stdout.isatty() else ""
+ORANGE = "\033[38;5;208m" if sys.stdout is not None and sys.stdout.isatty() else ""
 RESET = "\033[0m" if sys.stdout is not None and sys.stdout.isatty() else ""
 # Helper function to make a GET request and parse the JSON response
 def get_json(url, payload=None):
@@ -30,10 +32,53 @@ def get_group_members(group_id):
 		params = {"limit": PAGE_SIZE, "sortOrder": "Asc"}
 		if cursor:
 			params["cursor"] = cursor
-		result = get_json(
-			f"https://groups.roblox.com/v1/groups/{group_id}/users?{urlencode(params)}"
-		)
+		try:
+			result = get_json(
+				f"https://groups.roblox.com/v1/groups/{group_id}/users?"
+				f"{urlencode(params)}"
+			)
+		except HTTPError as error:
+			if error.code != 400:
+				raise
+			return get_group_members_v2(group_id)
 		members.extend(result.get("data", []))
+		cursor = result.get("nextPageCursor")
+		if not cursor:
+			return members
+
+
+def get_group_members_v2(group_id):
+	group_roles = get_json(
+		f"https://groups.roblox.com/v1/groups/{group_id}/roles"
+	).get("roles", [])
+	base_role = next(
+		(role for role in group_roles if role.get("isBase")),
+		{"name": "Unknown group role", "rank": 0},
+	)
+	members = []
+	cursor = None
+
+	while True:
+		params = {"limit": PAGE_SIZE, "sortOrder": "Asc"}
+		if cursor:
+			params["cursor"] = cursor
+		result = get_json(
+			f"https://groups.roblox.com/v2/groups/{group_id}/users?"
+			f"{urlencode(params)}"
+		)
+		for member in result.get("data", []):
+			roles = member.get("roles") or []
+			role = max(
+				roles,
+				key=lambda item: item.get("rank") or 0,
+				default=base_role,
+			)
+			members.append(
+				{
+					"user": member.get("user", {}),
+					"role": role,
+				}
+			)
 		cursor = result.get("nextPageCursor")
 		if not cursor:
 			return members
@@ -78,13 +123,10 @@ def check_group(group_id, progress_callback=None):
 			"skipped_count": skipped_count,
 			"groups": [],
 		}
-	if progress_callback is not None:
-		progress_callback(len(members_to_check), skipped_count)
-
 # Grouping members by their role in the target group and checking their roles in the reference group
 
 	members_by_role = {}
-	for member in members_to_check:
+	for checked_count, member in enumerate(members_to_check, start=1):
 		user = member.get("user", {})
 		user_id = user.get("userId")
 		username = user.get("username", "Unknown user")
@@ -123,6 +165,12 @@ def check_group(group_id, progress_callback=None):
 		members_by_role.setdefault(role_section, []).append(
 			(username, reference_roles, reference_sort_rank, not_in_reference_group)
 		)
+		if progress_callback is not None:
+			progress_callback(
+				checked_count,
+				len(members_to_check),
+				skipped_count,
+			)
 
 # Returning the results in a structured format
 
@@ -156,14 +204,17 @@ def main():
 	if group_id is None:
 		print("Please enter a valid Roblox group ID or group URL.")
 		return
+
+	def report_progress(checked_count, total_count, skipped_count):
+		if checked_count == 1:
+			print(
+				f"Checking {total_count} group members against "
+				f"The Roman Empire (skipping {skipped_count} with "
+				"declined roles)..."
+			)
+
 	try:
-		result = check_group(
-			group_id,
-			lambda checked_count, skipped_count: print(
-				f"Checking {checked_count} group members against The Roman Empire "
-				f"(skipping {skipped_count} with declined roles)..."
-			),
-		)
+		result = check_group(group_id, report_progress)
 	except (HTTPError, URLError, TimeoutError, json.JSONDecodeError) as error:
 		print(f"Roblox API request failed: {error}")
 		return
@@ -187,6 +238,11 @@ def main():
 			reference_roles = member["reference_roles"]
 			if member["not_in_reference_group"]:
 				reference_roles = f"{RED}{reference_roles}{RESET}"
+			elif any(
+				role.strip().casefold() == "provincial"
+				for role in reference_roles.split(",")
+			):
+				reference_roles = f"{ORANGE}{reference_roles}{RESET}"
 			print(f"{member['username']:<{username_width}}  {reference_roles}")
 
 # Entry point for the script
